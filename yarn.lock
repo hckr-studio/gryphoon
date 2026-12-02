@@ -1271,7 +1271,7 @@ __metadata:
   resolution: "@gryphoon/infrastructure@workspace:infrastructure"
   dependencies:
     "@pulumi/cloudflare": "npm:6.24.0"
-    "@pulumi/pulumi": "npm:3.277.0"
+    "@pulumi/pulumi": "npm:3.279.0"
   languageName: unknown
   linkType: soft
 
@@ -2341,9 +2341,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@pulumi/pulumi@npm:3.277.0":
-  version: 3.277.0
-  resolution: "@pulumi/pulumi@npm:3.277.0"
+"@pulumi/pulumi@npm:3.279.0":
+  version: 3.279.0
+  resolution: "@pulumi/pulumi@npm:3.279.0"
   dependencies:
     "@grpc/grpc-js": "npm:^1.10.1"
     "@logdna/tail-file": "npm:^2.0.6"
@@ -2377,7 +2377,7 @@ __metadata:
       optional: true
     typescript:
       optional: true
-  checksum: 10/65aa6940b268e16f0d0c71d756216ffe7692f197ce72a976a71e384fea12815ceb3519911702055560c6f80c43a61b97b4f217865ab1e2f6d8f9ced721b7bb91
+  checksum: 10/91e549476de3980511b28523f81172d8d3c2e0c0e0f45920e61c69629fb3236747dc798f6e5eefc112d827cf0d275e10c79d51e81582e773d2a7915a19db3f1b
   languageName: node
   linkType: hard
 
