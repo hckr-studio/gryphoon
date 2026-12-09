@@ -1270,8 +1270,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@gryphoon/infrastructure@workspace:infrastructure"
   dependencies:
-    "@pulumi/cloudflare": "npm:6.24.0"
-    "@pulumi/pulumi": "npm:3.277.0"
+    "@pulumi/cloudflare": "npm:6.25.0"
+    "@pulumi/pulumi": "npm:3.280.0"
   languageName: unknown
   linkType: soft
 
@@ -2332,18 +2332,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@pulumi/cloudflare@npm:6.24.0":
-  version: 6.24.0
-  resolution: "@pulumi/cloudflare@npm:6.24.0"
+"@pulumi/cloudflare@npm:6.25.0":
+  version: 6.25.0
+  resolution: "@pulumi/cloudflare@npm:6.25.0"
   dependencies:
     "@pulumi/pulumi": "npm:^3.269.0"
-  checksum: 10/2e4dad650b050448c462e32a9ecd7bd2d4827c90a8c7e0154284bef61888cde9bd6384ecdb3e78d8abf13d0cd67e1ddb43e35a80fd3db84ececfe109ad4fa28b
+  checksum: 10/14afdb42465bee9c4cd67db4172eab3d33939408b5d0faa120b9b214ab18f58f1f19b58780e997e7fb6bd6b818b6d8fc56987f8dc7d1a238714cecbcd8c59f0d
   languageName: node
   linkType: hard
 
-"@pulumi/pulumi@npm:3.277.0":
-  version: 3.277.0
-  resolution: "@pulumi/pulumi@npm:3.277.0"
+"@pulumi/pulumi@npm:3.280.0":
+  version: 3.280.0
+  resolution: "@pulumi/pulumi@npm:3.280.0"
   dependencies:
     "@grpc/grpc-js": "npm:^1.10.1"
     "@logdna/tail-file": "npm:^2.0.6"
@@ -2377,7 +2377,7 @@ __metadata:
       optional: true
     typescript:
       optional: true
-  checksum: 10/65aa6940b268e16f0d0c71d756216ffe7692f197ce72a976a71e384fea12815ceb3519911702055560c6f80c43a61b97b4f217865ab1e2f6d8f9ced721b7bb91
+  checksum: 10/76df367ecc8bc659d666a69c2acb77db7d7bfa339bd695f72dfee431b65ad60f8b53ac0c7514a0b996a3ea4f3d657e66f71d05f263219f8075ec32c2790c93f0
   languageName: node
   linkType: hard
 

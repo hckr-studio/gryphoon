@@ -2,7 +2,7 @@
   "name": "@gryphoon/infrastructure",
   "main": "index.js",
   "dependencies": {
-    "@pulumi/cloudflare": "6.24.0",
-    "@pulumi/pulumi": "3.277.0"
+    "@pulumi/cloudflare": "6.25.0",
+    "@pulumi/pulumi": "3.280.0"
   }
 }
