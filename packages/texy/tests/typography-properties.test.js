@@ -31,8 +31,8 @@ function rng(seed) {
 describe("typography anchors are necessary conditions", () => {
   // near-miss alphabet: the anchor characters in isolation, so a match
   // without the anchor is constructible if the annotation is wrong
-  // (quote rules are excluded - their lazy alternation backtracks
-  // pathologically on unbalanced quotes; they get their own bounded case)
+  // (quote rules are excluded - they get their own bounded case and the
+  // reference-alternation equivalence fuzz below)
   const POOL = [...".-(),<>=+-x \t05abTMtmEUR"];
 
   it("every anchored pattern only matches segments containing its anchor", { tags: ["fuzz"] }, () => {
@@ -60,7 +60,7 @@ describe("typography anchors are necessary conditions", () => {
     assert.ok(checked > 500, `the fuzz produced only ${checked} matches; the pool needs widening`);
   });
 
-  it("the quote anchors are necessary (bounded strings: the rules backtrack on long unbalanced quotes)", {
+  it("the quote anchors are necessary (bounded strings: checked against the reference alternation below)", {
     tags: ["fuzz"],
   }, () => {
     const patterns = definePatterns({ singleQuotes: ["\u2018", "\u2019"], doubleQuotes: ["\u201C", "\u201D"] });
@@ -149,5 +149,84 @@ describe("bindLastShortWord matches the reference regex", () => {
       }
       assert.strictEqual(bindLastShortWord(s), s.replaceAll(REFERENCE, "\u00A0"), JSON.stringify(s));
     }
+  });
+});
+
+describe("the optimized quote spans match the reference alternation", () => {
+  // The shipped quote rules replace the reference's lazy inner alternation
+  // ((?:[^"]+|")+?) with a flat [\s\S]+? span: the alternation backtracks
+  // in ~2^n steps on an unclosed quote (ReDoS - see typography.test.js),
+  // the flat span scans linearly. This property machine-checks that the
+  // two forms are behaviorally identical: same match positions, matched
+  // text and captures. Strings stay short - the reference alternation
+  // itself is the pathological one (see the bounded quote-anchor fuzz).
+  const REFERENCE_DOUBLE = /(?<!"|\w)"(?![ "])((?:[^"]+|")+?)(?<![ "])"(?!["\p{Letter}])/gv;
+  const REFERENCE_SINGLE = /(?<!'|\w)'(?![ '])((?:[^']+|')+?)(?<![ '])'(?!['\p{Letter}])/gv;
+
+  /** Match list of a global regex on s: [index, matched, capture]. */
+  function matches(rule, s) {
+    const out = [];
+    rule.lastIndex = 0;
+    let m;
+    while ((m = rule.exec(s)) !== null) {
+      out.push([m.index, m[0], m[1]]);
+      if (m[0] === "") break;
+    }
+    return JSON.stringify(out);
+  }
+
+  it("exhaustive short alphabet, both quote families", { tags: ["fuzz"] }, () => {
+    const patterns = definePatterns({ singleQuotes: ["\u2018", "\u2019"], doubleQuotes: ["\u201C", "\u201D"] });
+    const [doubleRule] = patterns.filter(([, , anchor]) => anchor === '"');
+    const [singleRule] = patterns.filter(([, , anchor]) => anchor === "'");
+    const pairs = [
+      [doubleRule[0], REFERENCE_DOUBLE],
+      [singleRule[0], REFERENCE_SINGLE],
+    ];
+    const POOL = [..."a \"'.\n"];
+    let withMatch = 0;
+    for (let len = 1; len <= 6; len++) {
+      const n = POOL.length ** len;
+      for (let code = 0; code < n; code++) {
+        let c = code;
+        let s = "";
+        for (let i = 0; i < len; i++) {
+          s = POOL[c % POOL.length] + s;
+          c = Math.floor(c / POOL.length);
+        }
+        for (const [shipped, reference] of pairs) {
+          const got = matches(shipped, s);
+          if (got !== "[]") withMatch++;
+          assert.strictEqual(got, matches(reference, s), JSON.stringify(s));
+        }
+      }
+    }
+    assert.ok(withMatch > 5000, `the enumeration produced only ${withMatch} matches; the pool needs widening`);
+  });
+
+  it("seeded fuzz, markers, emoji and locale quotes included", { tags: ["fuzz"] }, () => {
+    const patterns = definePatterns({ singleQuotes: ["\u2018", "\u2019"], doubleQuotes: ["\u201C", "\u201D"] });
+    const [doubleRule] = patterns.filter(([, , anchor]) => anchor === '"');
+    const [singleRule] = patterns.filter(([, , anchor]) => anchor === "'");
+    const pairs = [
+      [doubleRule[0], REFERENCE_DOUBLE],
+      [singleRule[0], REFERENCE_SINGLE],
+    ];
+    const POOL = [..."ab \"'.\n\u00F6\u201E\u201C\u2018\u2019\u201D\x17\u{1F600}"];
+    const random = rng(0xc0ffee);
+    let withMatch = 0;
+    for (let i = 0; i < 100000; i++) {
+      const len = 1 + Math.floor(random() * 8);
+      let s = "";
+      for (let j = 0; j < len; j++) {
+        s += POOL[Math.floor(random() * POOL.length)];
+      }
+      for (const [shipped, reference] of pairs) {
+        const got = matches(shipped, s);
+        if (got !== "[]") withMatch++;
+        assert.strictEqual(got, matches(reference, s), JSON.stringify(s));
+      }
+    }
+    assert.ok(withMatch > 1000, `the fuzz produced only ${withMatch} matches; the pool needs widening`);
   });
 });

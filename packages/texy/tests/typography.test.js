@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { Configurator } from "../src/Configurator.js";
 import { Module } from "../src/Modules/Module.js";
 import { TypographyModule } from "../src/Modules/TypographyModule.js";
 import { Syntax } from "../src/Syntax.js";
@@ -154,5 +155,34 @@ describe("typography in the pipeline", () => {
     delete doc.meta.typographed;
     const html = texy.renderHtml(doc);
     assert.ok(html.includes('alt="Nadpis knihy\u2026"'));
+  });
+});
+
+describe("typography quote rules on pathological input", () => {
+  // Private report (F1Security Team HLML, @HLMLSAMDO): the quote rules' lazy
+  // inner alternation ((?:[^"]+|")+?) backtracks in ~2^n steps when the
+  // closing quote is missing - 39 characters took ~5 s in safe mode, each
+  // further character doubled it and 54 never returned. The flat [\s\S]+?
+  // span matches the same strings linearly (~1 ms here, the vulnerable
+  // expression ~18 s at this length), so the timing assertion's margin
+  // cannot flip on a slow machine.
+  it("processes an unclosed quote in bounded time (safe mode)", () => {
+    const texy = new Texy();
+    Configurator.safeMode(texy);
+    texy.allowed[Syntax.Hyphenation] = false; // hyphenation would rewrite the letter run
+    for (let i = 0; i < 5; i++) texy.process("a \"bb\" 'cc' d"); // compile the rules
+
+    for (const [q, name] of [
+      ['"', "double"],
+      ["'", "single"],
+    ]) {
+      const attack = "He said " + q + "a".repeat(32);
+      const t = performance.now();
+      const out = texy.process(attack);
+      const elapsed = performance.now() - t;
+      assert.ok(elapsed < 1000, `process() of an unclosed ${name} quote took ${elapsed.toFixed(0)} ms`);
+      // no closing quote: no typographic substitution, the text passes through
+      assert.strictEqual(out, `<p>${attack}</p>\n`);
+    }
   });
 });

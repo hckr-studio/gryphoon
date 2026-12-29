@@ -320,11 +320,17 @@ export function definePatterns({ singleQuotes, doubleQuotes, oneLetterWords: wor
     // the words come from the locale
     ...wordRule,
 
-    // double "" - the reference's lazy inner class with an embedded-quote
-    // alternation, so a quote inside the span does not stop the substitution
-    [/(?<!"|\w)"(?![ "])((?:[^"]+|")+?)(?<![ "])"(?!["\p{Letter}])/gv, `${doubleQuotes[0]}$1${doubleQuotes[1]}`, '"'],
+    // double "" - a flat lazy span: it matches an embedded quote the same
+    // way the reference's inner alternation did, but scans linearly. The
+    // alternation form ((?:[^"]+|")+?) backtracked in ~2^n steps on an
+    // unclosed quote (a 40-character comment stalled process() for
+    // minutes - ReDoS, CWE-1333). Residual, accepted: an unmatched
+    // opening quote still reads to the end of the text, so many such
+    // quotes cost O(n^2) - callers taking untrusted input should cap
+    // its length
+    [/(?<!"|\w)"(?![ "])([\s\S]+?)(?<![ "])"(?!["\p{Letter}])/gv, `${doubleQuotes[0]}$1${doubleQuotes[1]}`, '"'],
     // single ''
-    [/(?<!'|\w)'(?![ '])((?:[^']+|')+?)(?<![ '])'(?!['\p{Letter}])/gv, `${singleQuotes[0]}$1${singleQuotes[1]}`, "'"],
+    [/(?<!'|\w)'(?![ '])([\s\S]+?)(?<![ '])'(?!['\p{Letter}])/gv, `${singleQuotes[0]}$1${singleQuotes[1]}`, "'"],
   ];
 }
 
