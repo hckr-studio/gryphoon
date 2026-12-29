@@ -1,6 +1,6 @@
 {:paths ["src"]
  :deps {io.github.escherize/huff {:mvn/version "0.2.21"}
-        instaparse/instaparse {:mvn/version "1.5.0"}
+        instaparse/instaparse {:mvn/version "1.5.2"}
         org.jsoup/jsoup {:mvn/version "1.24.1"}}
  :aliases
  {:test {:extra-paths ["test"]
