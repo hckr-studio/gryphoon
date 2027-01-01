@@ -1290,7 +1290,7 @@ __metadata:
     "@cloudflare/workers-types": "npm:5.20261121.1"
     "@gryphoon/articles-share": "workspace:*"
     "@hckr_/cloudflare-pages-plugin-rollbar": "npm:1.1.4"
-    "@thi.ng/transducers": "npm:9.7.3"
+    "@thi.ng/transducers": "npm:9.7.4"
     cookie: "npm:2.0.2"
     feed: "npm:6.0.0"
     jose: "npm:6.3.1"
@@ -2865,12 +2865,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@thi.ng/math@npm:^5.15.19":
-  version: 5.15.19
-  resolution: "@thi.ng/math@npm:5.15.19"
+"@thi.ng/math@npm:^5.15.20":
+  version: 5.15.20
+  resolution: "@thi.ng/math@npm:5.15.20"
   dependencies:
     "@thi.ng/api": "npm:^8.12.29"
-  checksum: 10/090b58e9e32a3ea64569f46f0f9da1ebfaa3dd64e34dafda51c2bed8dfccf68fecf84353a7a142964861b53fed1cbee5f60c75564c34ab953c160536319d2b16
+  checksum: 10/3a715bfd143e6a34a8607eec0c941085538a1443ff6cfc1ee6d2572ecccdc1abdb9ff3245472ea52b4d2df355bc7b8614c9e1948fcdba761e32a47be68195054
   languageName: node
   linkType: hard
 
@@ -2891,9 +2891,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@thi.ng/transducers@npm:9.7.3":
-  version: 9.7.3
-  resolution: "@thi.ng/transducers@npm:9.7.3"
+"@thi.ng/transducers@npm:9.7.4":
+  version: 9.7.4
+  resolution: "@thi.ng/transducers@npm:9.7.4"
   dependencies:
     "@thi.ng/api": "npm:^8.12.29"
     "@thi.ng/arrays": "npm:^2.14.29"
@@ -2901,10 +2901,10 @@ __metadata:
     "@thi.ng/compare": "npm:^2.5.17"
     "@thi.ng/compose": "npm:^3.0.68"
     "@thi.ng/errors": "npm:^2.6.20"
-    "@thi.ng/math": "npm:^5.15.19"
+    "@thi.ng/math": "npm:^5.15.20"
     "@thi.ng/random": "npm:^4.1.57"
     "@thi.ng/timestamp": "npm:^1.1.48"
-  checksum: 10/9f6b80e09fd623f326a4e2e31c9285d987c2d04c75c8b132bca26ebd1991d5403a660fd96e749d5c134db32485e428b43e9186246bee4813d38a588ff97578e8
+  checksum: 10/19cadc2d2434dfa19d842d8fbc971363f6f4ae54daf6866250c5788f7d6edc4ddaf25a684301d339375ef2aaa3209f4a7aa0e74105c89a89381311f6a40e6b7d
   languageName: node
   linkType: hard
 
