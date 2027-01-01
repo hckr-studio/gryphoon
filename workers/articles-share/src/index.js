@@ -74,6 +74,14 @@ function parseTags(tags) {
   );
 }
 
+// Legacy KV-era values were written with structured serialization
+// (storage.put(key, object)), not JSON strings — the backfill must accept
+// both shapes. JSON.parse on a structured object throws (this was error 1101
+// on the first tenant read after the SQL migration deploy).
+function decodeLegacy(value) {
+  return typeof value === "string" ? JSON.parse(value) : value;
+}
+
 function articleColumns(url, data) {
   const entry = data?.entry ?? {};
   return [
@@ -123,9 +131,9 @@ export class ArticlesShare extends DurableObject {
     let feed = null;
     for (const [key, value] of legacy) {
       if (key.startsWith(ARTICLE_KEY_PREFIX)) {
-        entries.push({ url: key.slice(ARTICLE_KEY_PREFIX.length), data: JSON.parse(value) });
+        entries.push({ url: key.slice(ARTICLE_KEY_PREFIX.length), data: decodeLegacy(value) });
       } else if (key === "articles/feed") {
-        feed = value;
+        feed = decodeLegacy(value);
       }
       // articles/index, articles/index/byTag/* and articles/tags are derived
       // from the entries — the backfill rebuilds them, never copies them.
@@ -135,7 +143,7 @@ export class ArticlesShare extends DurableObject {
         this.#insertArticle(url, data);
       }
       if (feed !== null) {
-        this.ctx.storage.sql.exec("INSERT OR REPLACE INTO feed (id, value) VALUES (1, ?1)", feed);
+        this.ctx.storage.sql.exec("INSERT OR REPLACE INTO feed (id, value) VALUES (1, ?1)", JSON.stringify(feed));
       }
       this.ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('kv_migrated', '1')");
     });

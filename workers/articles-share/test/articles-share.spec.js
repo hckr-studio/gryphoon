@@ -157,13 +157,29 @@ describe("ArticlesShare migration ops", () => {
     stats: { clicks: 5, likes: 2 },
   };
 
+  // The KV era wrote values with structured serialization (objects), not JSON
+  // strings — seed that shape for real; one string-shaped entry pins the
+  // defensive dual-shape decode (JSON.parse on an object threw error 1101 on
+  // the first tenant read after the migration deploy).
   const seedLegacyKv = (stub, extra = {}) =>
     runInDurableObject(stub, (_instance, state) => {
-      state.storage.put("articles/entries/https://example.org/legacy", JSON.stringify(legacyDocument));
-      state.storage.put("articles/feed", JSON.stringify({ title: "Legacy Feed" }));
+      state.storage.put("articles/entries/https://example.org/legacy", legacyDocument);
+      state.storage.put(
+        "articles/entries/https://example.org/stringy",
+        JSON.stringify({
+          entry: {
+            url: "https://example.org/stringy",
+            published: "2024-06-01T00:00:00Z",
+            tags: "json",
+            hostname: "example.org",
+          },
+          stats: { clicks: 0, likes: 0 },
+        }),
+      );
+      state.storage.put("articles/feed", { title: "Legacy Feed" });
       // derived keys must be skipped and rebuilt, never copied
-      state.storage.put("articles/tags", JSON.stringify(["stale"]));
-      state.storage.put("articles/index", JSON.stringify([{ url: "https://example.org/ghost" }]));
+      state.storage.put("articles/tags", ["stale"]);
+      state.storage.put("articles/index", [{ url: "https://example.org/ghost" }]);
       for (const [key, value] of Object.entries(extra)) {
         state.storage.put(key, value);
       }
@@ -173,11 +189,23 @@ describe("ArticlesShare migration ops", () => {
     const tenant = newTenant();
     await seedLegacyKv(tenant);
     expect(await tenant.getArticle("https://example.org/legacy")).toEqual(legacyDocument);
-    expect(await tenant.getIndex()).toEqual([{ url: "https://example.org/legacy", published: "2025-01-01T00:00:00Z" }]);
+    expect(await tenant.getArticle("https://example.org/stringy")).toEqual({
+      entry: {
+        url: "https://example.org/stringy",
+        published: "2024-06-01T00:00:00Z",
+        tags: "json",
+        hostname: "example.org",
+      },
+      stats: { clicks: 0, likes: 0 },
+    });
+    expect(await tenant.getIndex()).toEqual([
+      { url: "https://example.org/legacy", published: "2025-01-01T00:00:00Z" },
+      { url: "https://example.org/stringy", published: "2024-06-01T00:00:00Z" },
+    ]);
     expect(await tenant.getIndex("old")).toEqual([
       { url: "https://example.org/legacy", published: "2025-01-01T00:00:00Z" },
     ]);
-    expect(await tenant.getTags()).toEqual(["old", "tag"]);
+    expect(await tenant.getTags()).toEqual(["json", "old", "tag"]);
     expect(await tenant.getFeed()).toEqual({ title: "Legacy Feed" });
   });
 
@@ -187,7 +215,7 @@ describe("ArticlesShare migration ops", () => {
     expect(await tenant.getArticle("https://example.org/legacy")).toEqual(legacyDocument);
     await evictDurableObject(tenant);
     expect(await tenant.getArticle("https://example.org/legacy")).toEqual(legacyDocument);
-    expect(await tenant.getIndex()).toHaveLength(1);
+    expect(await tenant.getIndex()).toHaveLength(2);
   });
 
   it("purge wipes SQL tables, the flag and the legacy keys", async () => {
