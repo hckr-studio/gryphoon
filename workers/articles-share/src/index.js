@@ -1,140 +1,316 @@
 import { DurableObject } from "cloudflare:workers";
 
 /**
- * Welcome to Cloudflare Workers! This is your first Durable Objects application.
+ * ArticlesShare — per-tenant article storage on SQLite-backed Durable Objects.
  *
- * - Run `npm run dev` in your terminal to start a development server
- * - Open a browser tab at http://localhost:8787/ to see your Durable Object in action
- * - Run `npm run deploy` to publish your application
+ * The namespace was created with `new_sqlite_classes` (wrangler.jsonc), so the
+ * SQLite API is native; the KV-style `storage.put/get` calls this replaces were
+ * the emulated legacy layer. Storage shape:
  *
- * Learn more at https://developers.cloudflare.com/durable-objects
+ * - `articles` — one row per article: query columns (hostname, title, author,
+ *   lang, description, image, published, clicks, likes) plus `payload`, the
+ *   canonical `{entry, stats}` document JSON, so unknown entry fields survive
+ *   round-trips without schema changes.
+ * - `article_tags` — normalized (url, tag) rows, tag lowercased and trimmed;
+ *   replaced per article on put, so stale tags leave with the article.
+ * - `feed` — single-row feed metadata document.
+ * - `meta` — the `kv_migrated` flag driving the one-shot backfill.
+ *
+ * Migration: on first access per tenant, `#init` creates the schema and, if
+ * the `kv_migrated` flag is absent, backfills from the legacy KV-era keys
+ * (`articles/entries/*` documents and `articles/feed`; the `articles/index*`
+ * and `articles/tags` keys are derived and skipped). The backfill is
+ * idempotent (INSERT OR REPLACE) and runs once; legacy keys are left in place
+ * until a verified cleanup.
+ *
+ * Deliberate behavior changes vs the KV era (the behavioral suite pins the
+ * contract, not the quirks):
+ * - `getTags` returns alphabetically ordered, deduplicated tags.
+ * - Replacing an article drops its old tags (the KV-era union only grew).
+ * - An empty tag no longer creates an `articles/index/byTag/` entry.
+ * - `bumpStats` ignores unknown event names and missing articles instead of
+ *   throwing (the beacon path relied on that crash as a 500).
  */
 
-/**
- * Env provides a mechanism to reference bindings declared in wrangler.jsonc within JavaScript
- *
- * @typedef {Object} Env
- * @property {DurableObjectNamespace} MY_DURABLE_OBJECT - The Durable Object namespace binding
- */
+const ARTICLE_KEY_PREFIX = "articles/entries/";
 
-function indexKey(tag) {
-  return typeof tag === "string" ? `articles/index/byTag/${tag}` : "articles/index";
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS articles (
+    url TEXT PRIMARY KEY,
+    hostname TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    lang TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    image TEXT NOT NULL DEFAULT '',
+    published TEXT NOT NULL DEFAULT '',
+    clicks INTEGER NOT NULL DEFAULT 0,
+    likes INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS article_tags (
+    url TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (url, tag)
+  )`,
+  "CREATE INDEX IF NOT EXISTS article_tags_tag_idx ON article_tags (tag)",
+  "CREATE INDEX IF NOT EXISTS articles_published_idx ON articles (published DESC)",
+  `CREATE TABLE IF NOT EXISTS feed (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    value TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
+];
+
+function parseTags(tags) {
+  return (
+    tags
+      ?.split(",")
+      ?.map(x => x.trim().toLowerCase())
+      .filter(Boolean) ?? []
+  );
 }
 
-function articleKey(url) {
-  return `articles/entries/${url}`;
+function articleColumns(url, data) {
+  const entry = data?.entry ?? {};
+  return [
+    url,
+    entry.hostname ?? "",
+    entry.title ?? "",
+    entry.author ?? "",
+    entry.lang ?? "",
+    entry.description ?? "",
+    entry.image ?? "",
+    entry.published ?? "",
+    data?.stats?.clicks ?? 0,
+    data?.stats?.likes ?? 0,
+    JSON.stringify(data),
+  ];
 }
 
-/** A Durable Object's behavior is defined in an exported JavaScript class */
 export class ArticlesShare extends DurableObject {
-  /**
-   * The constructor is invoked once upon creation of the Durable Object, i.e. the first call to
-   *  `DurableObjectStub::get` for a given identifier (no-op constructors can be omitted)
-   *
-   * @param {DurableObjectState} ctx - The interface for interacting with Durable Object state
-   * @param {Env} env - The interface to reference bindings declared in wrangler.jsonc
-   */
+  #ready = false;
+
   constructor(ctx, env) {
     super(ctx, env);
   }
 
+  #ensureSchema() {
+    for (const statement of SCHEMA) {
+      this.ctx.storage.sql.exec(statement);
+    }
+  }
+
+  #insertArticle(url, data) {
+    const columns = articleColumns(url, data);
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO articles (url, hostname, title, author, lang, description, image, published, clicks, likes, payload)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+      ...columns,
+    );
+    this.ctx.storage.sql.exec("DELETE FROM article_tags WHERE url = ?1", url);
+    for (const tag of parseTags(data?.entry?.tags)) {
+      this.ctx.storage.sql.exec("INSERT INTO article_tags (url, tag) VALUES (?1, ?2)", url, tag);
+    }
+  }
+
+  async #backfillFromKv() {
+    const legacy = await this.ctx.storage.list({ prefix: "articles/" });
+    const entries = [];
+    let feed = null;
+    for (const [key, value] of legacy) {
+      if (key.startsWith(ARTICLE_KEY_PREFIX)) {
+        entries.push({ url: key.slice(ARTICLE_KEY_PREFIX.length), data: JSON.parse(value) });
+      } else if (key === "articles/feed") {
+        feed = value;
+      }
+      // articles/index, articles/index/byTag/* and articles/tags are derived
+      // from the entries — the backfill rebuilds them, never copies them.
+    }
+    this.ctx.storage.transactionSync(() => {
+      for (const { url, data } of entries) {
+        this.#insertArticle(url, data);
+      }
+      if (feed !== null) {
+        this.ctx.storage.sql.exec("INSERT OR REPLACE INTO feed (id, value) VALUES (1, ?1)", feed);
+      }
+      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('kv_migrated', '1')");
+    });
+  }
+
+  async #init() {
+    if (this.#ready) return;
+    this.#ensureSchema();
+    let migrated = false;
+    for (const row of this.ctx.storage.sql.exec("SELECT value FROM meta WHERE key = 'kv_migrated'")) {
+      migrated = row.value === "1";
+    }
+    if (!migrated) {
+      await this.#backfillFromKv();
+    }
+    this.#ready = true;
+  }
+
   /**
    * @param {String} key
-   * @returns {Promise}
+   * @returns {Promise<Object>} the stored `{entry, stats}` document, or `{}`
    */
   async getArticle(key) {
-    return (await this.ctx.storage.get(articleKey(key))) ?? {};
+    await this.#init();
+    for (const row of this.ctx.storage.sql.exec("SELECT payload FROM articles WHERE url = ?1", key)) {
+      return JSON.parse(row.payload);
+    }
+    return {};
   }
 
   /**
    * @param {String} url
-   * @param data
+   * @param {{entry: Object, stats?: Object}} data
    * @returns {Promise<void>}
    */
   async putArticle(url, data) {
-    await this.ctx.storage.put(articleKey(url), data);
-
-    const {
-      entry: { published, tags },
-    } = data;
-    await this.updateIndex({ url, published });
-
-    const allTags = await this.getTags();
-    const tagsSet = new Set(allTags);
-    const articleTags = tags?.split(",")?.map(x => x.trim().toLowerCase()) ?? [];
-    await this.putTags(Array.from(tagsSet.union(new Set(articleTags))).filter(Boolean));
-    await Promise.all(articleTags.map(tag => this.updateIndex(tag, { url, published })));
+    await this.#init();
+    this.ctx.storage.transactionSync(() => this.#insertArticle(url, data));
   }
 
   async getFeed() {
-    return (await this.ctx.storage.get("articles/feed")) ?? {};
+    await this.#init();
+    for (const row of this.ctx.storage.sql.exec("SELECT value FROM feed WHERE id = 1")) {
+      return JSON.parse(row.value);
+    }
+    return {};
   }
 
   async putFeed(feed) {
-    return await this.ctx.storage.put("articles/feed", feed);
-  }
-
-  async getTags() {
-    return (await this.ctx.storage.get("articles/tags")) ?? [];
-  }
-
-  async putTags(data) {
-    return this.ctx.storage.put("articles/tags", data);
+    await this.#init();
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO feed (id, value) VALUES (1, ?1)", JSON.stringify(feed));
   }
 
   /**
-   * @param {String} [tag]
-   * @returns {Promise<unknown>}
+   * @returns {Promise<String[]>} deduplicated tags, alphabetically ordered
+   */
+  async getTags() {
+    await this.#init();
+    const tags = [];
+    for (const row of this.ctx.storage.sql.exec("SELECT DISTINCT tag FROM article_tags ORDER BY tag")) {
+      tags.push(row.tag);
+    }
+    return tags;
+  }
+
+  /**
+   * @param {String} [tag] — omit for the global index
+   * @returns {Promise<{url: String, published: String}[]>} published-descending
    */
   async getIndex(tag) {
-    return (await this.ctx.storage.get(indexKey(tag))) ?? [];
+    await this.#init();
+    const byTag = typeof tag === "string";
+    const sql = byTag
+      ? `SELECT a.url, a.published FROM article_tags t JOIN articles a ON a.url = t.url
+         WHERE t.tag = ?1 ORDER BY a.published DESC`
+      : "SELECT url, published FROM articles ORDER BY published DESC";
+    const items = [];
+    for (const row of this.ctx.storage.sql.exec(sql, ...(byTag ? [tag] : []))) {
+      items.push({ url: row.url, published: row.published });
+    }
+    return items;
   }
 
   /**
-   * @param {String} [tag]
-   * @param data
+   * Atomic stats increment — the KV-era beacon path was a read-modify-write
+   * that could lose concurrent updates.
+   *
+   * @param {String} url
+   * @param {String} event — `clicks` or `likes`; anything else is ignored
    * @returns {Promise<void>}
    */
-  async putIndex(tag, data) {
-    return this.ctx.storage.put(indexKey(tag), data ?? tag);
+  async bumpStats(url, event) {
+    await this.#init();
+    if (event !== "clicks" && event !== "likes") return;
+    const column = event === "clicks" ? "clicks" : "likes";
+    this.ctx.storage.transactionSync(() => {
+      let payload = null;
+      for (const row of this.ctx.storage.sql.exec("SELECT payload FROM articles WHERE url = ?1", url)) {
+        payload = row.payload;
+      }
+      if (payload === null) return;
+      const data = JSON.parse(payload);
+      data.stats = data.stats ?? {};
+      data.stats[event] = (data.stats[event] ?? 0) + 1;
+      this.ctx.storage.sql.exec(
+        `UPDATE articles SET ${column} = ${column} + 1, payload = ?1 WHERE url = ?2`,
+        JSON.stringify(data),
+        url,
+      );
+    });
   }
 
   /**
-   * @param {String} [tag]
-   * @param item
+   * Wipes the tenant: SQL tables, the migration flag and the legacy KV-era
+   * keys. Irreversible — callers must dump first.
+   *
    * @returns {Promise<void>}
    */
-  async updateIndex(tag, item) {
-    const index = await this.getIndex(tag);
-    const indexByUrl = new Map(index.filter(x => x.url).map(x => [x.url, x]));
-    const entry = item ?? tag;
-    indexByUrl.set(entry.url, entry);
-    const sortedIndex = Array.from(indexByUrl.values()).sort((a, b) => b.published.localeCompare(a.published));
-    return this.putIndex(tag, sortedIndex);
+  async purge() {
+    this.#ensureSchema();
+    this.ctx.storage.transactionSync(() => {
+      for (const table of ["articles", "article_tags", "feed", "meta"]) {
+        this.ctx.storage.sql.exec(`DELETE FROM ${table}`);
+      }
+    });
+    await this.ctx.storage.deleteAll();
+    this.#ready = false;
+  }
+
+  /**
+   * @returns {Promise<{articles: Number, tags: Number, hasFeed: Boolean}>}
+   */
+  async status() {
+    await this.#init();
+    let articles = 0;
+    let tags = 0;
+    let hasFeed = false;
+    for (const row of this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM articles")) articles = row.n;
+    for (const row of this.ctx.storage.sql.exec("SELECT COUNT(DISTINCT tag) AS n FROM article_tags")) tags = row.n;
+    for (const row of this.ctx.storage.sql.exec("SELECT value FROM feed WHERE id = 1")) hasFeed = true;
+    return { articles, tags, hasFeed };
   }
 }
 
 export default {
   /**
-   * This is the standard fetch handler for a Cloudflare Worker
+   * Gated admin lane for tenant operations (purge, status). The tenant API in
+   * gryphoon.work is unauthenticated; these destructive/observational routes
+   * require `Bearer $ADMIN_TOKEN` (set via `wrangler secret put ADMIN_TOKEN`).
    *
-   * @param {Request} request - The request submitted to the Worker from the client
-   * @param {Env} env - The interface to reference bindings declared in wrangler.jsonc
-   * @param {ExecutionContext} ctx - The execution context of the Worker
-   * @returns {Promise<Response>} The response to be sent back to the client
+   * @param {Request} request
+   * @param {Env} env
+   * @returns {Promise<Response>}
    */
-  async fetch(request, env, ctx) {
-    // Create a stub to open a communication channel with the Durable Object
-    // instance named "foo".
-    //
-    // Requests from all Workers to the Durable Object instance named "foo"
-    // will go to a single remote Durable Object instance.
-    const stub = env.MY_DURABLE_OBJECT.getByName("foo");
-
-    // Call the `sayHello()` RPC method on the stub to invoke the method on
-    // the remote Durable Object instance.
-    const greeting = await stub.sayHello("world");
-
-    return new Response(greeting);
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname !== "/admin/purge" && url.pathname !== "/admin/status") {
+      return new Response(null, { status: 404 });
+    }
+    const authorization = request.headers.get("authorization") ?? "";
+    if (!env.ADMIN_TOKEN || authorization !== `Bearer ${env.ADMIN_TOKEN}`) {
+      return new Response(null, { status: 401 });
+    }
+    if (request.method !== "POST") {
+      return new Response(null, { status: 405 });
+    }
+    const tenant = url.searchParams.get("tenant");
+    if (!tenant) {
+      return new Response(null, { status: 400 });
+    }
+    const stub = env.articlesShare.getByName(tenant);
+    if (url.pathname === "/admin/purge") {
+      await stub.purge();
+      return new Response("purged\n");
+    }
+    return Response.json(await stub.status());
   },
 };

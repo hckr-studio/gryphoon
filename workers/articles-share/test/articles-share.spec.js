@@ -1,12 +1,13 @@
-import { env } from "cloudflare:test";
+import { SELF, env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
-// Behavioral contract of the ArticlesShare DO, pinned before the KV-to-SQL
-// storage migration. Every test runs against a fresh tenant (unique DO name),
-// so tests never share storage. The two known quirks of the KV-era shape are
-// deliberately NOT pinned (they change by design in the SQL migration):
-// stale tag-union entries after an article replacement, and the empty-tag
-// index entry created by `tags: ""`.
+// Behavioral contract of the ArticlesShare DO. Every test runs against a
+// fresh tenant (unique DO name), so tests never share storage. The first
+// describe block pins the contract that survived the KV-to-SQL storage
+// migration unchanged; the migration-ops block covers the backfill, purge,
+// bumpStats and the admin gate, and pins the two deliberate behavior changes
+// (stale tags now leave with a replaced article; an empty tag no longer
+// creates an index entry).
 
 const newTenant = () => env.articlesShare.getByName(crypto.randomUUID());
 
@@ -141,5 +142,121 @@ describe("ArticlesShare", () => {
       stats: { clicks: 0, likes: 0 },
     });
     expect(await tenant.getIndex()).toEqual([{ url, published: "2025-01-01T00:00:00Z" }]);
+  });
+});
+
+describe("ArticlesShare migration ops", () => {
+  const legacyDocument = {
+    entry: {
+      url: "https://example.org/legacy",
+      published: "2025-01-01T00:00:00Z",
+      tags: "Old, Tag",
+      hostname: "example.org",
+      title: "Legacy",
+    },
+    stats: { clicks: 5, likes: 2 },
+  };
+
+  const seedLegacyKv = (stub, extra = {}) =>
+    runInDurableObject(stub, (_instance, state) => {
+      state.storage.put("articles/entries/https://example.org/legacy", JSON.stringify(legacyDocument));
+      state.storage.put("articles/feed", JSON.stringify({ title: "Legacy Feed" }));
+      // derived keys must be skipped and rebuilt, never copied
+      state.storage.put("articles/tags", JSON.stringify(["stale"]));
+      state.storage.put("articles/index", JSON.stringify([{ url: "https://example.org/ghost" }]));
+      for (const [key, value] of Object.entries(extra)) {
+        state.storage.put(key, value);
+      }
+    });
+
+  it("backfills lazily from legacy KV keys on first access", async () => {
+    const tenant = newTenant();
+    await seedLegacyKv(tenant);
+    expect(await tenant.getArticle("https://example.org/legacy")).toEqual(legacyDocument);
+    expect(await tenant.getIndex()).toEqual([{ url: "https://example.org/legacy", published: "2025-01-01T00:00:00Z" }]);
+    expect(await tenant.getIndex("old")).toEqual([
+      { url: "https://example.org/legacy", published: "2025-01-01T00:00:00Z" },
+    ]);
+    expect(await tenant.getTags()).toEqual(["old", "tag"]);
+    expect(await tenant.getFeed()).toEqual({ title: "Legacy Feed" });
+  });
+
+  it("backfills once and survives eviction", async () => {
+    const tenant = newTenant();
+    await seedLegacyKv(tenant);
+    expect(await tenant.getArticle("https://example.org/legacy")).toEqual(legacyDocument);
+    await evictDurableObject(tenant);
+    expect(await tenant.getArticle("https://example.org/legacy")).toEqual(legacyDocument);
+    expect(await tenant.getIndex()).toHaveLength(1);
+  });
+
+  it("purge wipes SQL tables, the flag and the legacy keys", async () => {
+    const tenant = newTenant();
+    await put(tenant, "https://example.org/a", "2025-01-01T00:00:00Z", "css");
+    await seedLegacyKv(tenant);
+    await tenant.purge();
+    expect(await tenant.getArticle("https://example.org/legacy")).toEqual({});
+    expect(await tenant.getArticle("https://example.org/a")).toEqual({});
+    expect(await tenant.getIndex()).toEqual([]);
+    expect(await tenant.getTags()).toEqual([]);
+    expect(await tenant.getFeed()).toEqual({});
+    // a post-purge read re-runs the migration path; the legacy keys are gone,
+    // so nothing resurrects
+    expect(await tenant.status()).toEqual({ articles: 0, tags: 0, hasFeed: false });
+  });
+
+  it("bumpStats increments atomically and ignores unknown events", async () => {
+    const tenant = newTenant();
+    await put(tenant, "https://example.org/a", "2025-01-01T00:00:00Z");
+    await tenant.bumpStats("https://example.org/a", "clicks");
+    await tenant.bumpStats("https://example.org/a", "clicks");
+    await tenant.bumpStats("https://example.org/a", "likes");
+    await tenant.bumpStats("https://example.org/a", "shares");
+    await tenant.bumpStats("https://example.org/absent", "clicks");
+    const doc = await tenant.getArticle("https://example.org/a");
+    expect(doc.stats).toEqual({ clicks: 2, likes: 1 });
+  });
+
+  it("status reports row and feed counts", async () => {
+    const tenant = newTenant();
+    await put(tenant, "https://example.org/a", "2025-01-01T00:00:00Z", "a, b");
+    await put(tenant, "https://example.org/b", "2025-02-01T00:00:00Z", "b, c");
+    expect(await tenant.status()).toEqual({ articles: 2, tags: 3, hasFeed: false });
+    await tenant.putFeed({ title: "x" });
+    expect(await tenant.status()).toEqual({ articles: 2, tags: 3, hasFeed: true });
+  });
+
+  it("replacing an article drops its old tags", async () => {
+    const tenant = newTenant();
+    await put(tenant, "https://example.org/a", "2025-01-01T00:00:00Z", "css, old");
+    await put(tenant, "https://example.org/a", "2025-01-01T00:00:00Z", "css");
+    expect(await tenant.getTags()).toEqual(["css"]);
+    expect(await tenant.getIndex("old")).toEqual([]);
+    expect(await tenant.getIndex("css")).toHaveLength(1);
+  });
+
+  it("an empty tag creates no index entry", async () => {
+    const tenant = newTenant();
+    await put(tenant, "https://example.org/a", "2025-01-01T00:00:00Z", "");
+    expect(await tenant.getIndex("")).toEqual([]);
+    expect(await tenant.getTags()).toEqual([]);
+  });
+});
+
+describe("ArticlesShare admin lane", () => {
+  it("404s unknown routes", async () => {
+    const resp = await SELF.fetch(new Request("https://gryphoon-articles-share.workers.dev/nope"));
+    expect(resp.status).toBe(404);
+  });
+
+  it("401s admin routes without the token", async () => {
+    for (const path of ["/admin/purge?tenant=x", "/admin/status?tenant=x"]) {
+      const resp = await SELF.fetch(
+        new Request(`https://gryphoon-articles-share.workers.dev${path}`, {
+          method: "POST",
+        }),
+      );
+      expect(resp.status).toBe(401);
+    }
   });
 });
