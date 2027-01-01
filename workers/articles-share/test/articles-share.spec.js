@@ -109,6 +109,13 @@ describe("ArticlesShare", () => {
     expect(await tenant.getTags()).toEqual([]);
   });
 
+  it("collapses duplicate tags within one article into single rows", async () => {
+    const tenant = newTenant();
+    await put(tenant, "https://example.org/dup", "2025-01-01T00:00:00Z", "css, css, webdev");
+    expect(await tenant.getTags()).toEqual(["css", "webdev"]);
+    expect(await tenant.getIndex("css")).toHaveLength(1);
+  });
+
   it("returns empty defaults for a fresh tenant", async () => {
     const tenant = newTenant();
     expect(await tenant.getIndex("nonexistent")).toEqual([]);

@@ -65,13 +65,15 @@ const SCHEMA = [
   )`,
 ];
 
+// Deduplicated: article_tags has PRIMARY KEY (url, tag), so a tag string with
+// repeats ("posts, posts, tech" — real KV-era data) would violate the
+// constraint and fail the whole write. The KV-era Set union hid the repeats.
 function parseTags(tags) {
-  return (
-    tags
-      ?.split(",")
-      ?.map(x => x.trim().toLowerCase())
-      .filter(Boolean) ?? []
-  );
+  const parsed = (tags ?? "")
+    .split(",")
+    .map(x => x.trim().toLowerCase())
+    .filter(Boolean);
+  return [...new Set(parsed)];
 }
 
 // Legacy KV-era values were written with structured serialization
