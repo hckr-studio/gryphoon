@@ -3,6 +3,6 @@
   "main": "index.js",
   "dependencies": {
     "@pulumi/cloudflare": "6.25.0",
-    "@pulumi/pulumi": "3.283.0"
+    "@pulumi/pulumi": "3.284.0"
   }
 }
